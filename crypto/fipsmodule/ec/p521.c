@@ -534,6 +534,34 @@ static void ec_GFp_nistp521_scalar_inv0_montgomery(const EC_GROUP *group,
 }
 #endif
 
+// Inversion of public scalars (the s of a signature being verified). On
+// AArch64, Pornin's variable-time binary GCD is faster than the constant-time
+// divstep inversion above. On x86-64 it is not, so it is not used there.
+#if defined(OPENSSL_AARCH64)
+#include "p521_scalar_inv_bingcd.h"
+#endif
+
+#if defined(P521_SCALAR_INV_BINGCD_AVAILABLE)
+#define EC_P521_SCALAR_INV_VARTIME
+
+// R mod n with R = 2^576.
+static const uint64_t kP521OrderR[P521_NLIMBS] = {
+    0xfb80000000000000, 0x28a2482470b763cd, 0x17e2251b23bb31dc,
+    0xca4019ff5b847b2d, 0x02d73cbc3e206834, 0x0000000000000000,
+    0x0000000000000000, 0x0000000000000000, 0x0000000000000000};
+
+static int ec_GFp_nistp521_scalar_to_montgomery_inv_vartime(
+    const EC_GROUP *group, EC_SCALAR *r, const EC_SCALAR *a) {
+  // Starting the extended GCD from R instead of 1 gives a^-1 * R directly.
+  // It returns 0 for a = 0 and, never expected, when it does not finish within
+  // its round bound; the generic code handles both.
+  if (p521_scalar_inv_bingcd_scaled(r->words, a->words, kP521OrderR)) {
+    return 1;
+  }
+  return ec_simple_scalar_to_montgomery_inv_vartime(group, r, a);
+}
+#endif
+
 DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp521_method) {
   out->point_get_affine_coordinates =
       ec_GFp_nistp521_point_get_affine_coordinates;
@@ -551,8 +579,13 @@ DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp521_method) {
 #else
   out->scalar_inv0_montgomery = ec_simple_scalar_inv0_montgomery;
 #endif
+#if defined(EC_P521_SCALAR_INV_VARTIME)
+  out->scalar_to_montgomery_inv_vartime =
+      ec_GFp_nistp521_scalar_to_montgomery_inv_vartime;
+#else
   out->scalar_to_montgomery_inv_vartime =
       ec_simple_scalar_to_montgomery_inv_vartime;
+#endif
   out->cmp_x_coordinate = ec_GFp_nistp521_cmp_x_coordinate;
 }
 
